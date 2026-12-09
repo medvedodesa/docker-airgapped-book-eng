@@ -1,0 +1,121 @@
+groups:
+  - name: docker.infrastructure
+    interval: 30s
+    rules:
+      # Node unreachable
+      - alert: NodeDown
+        expr: up{job="node"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          team: ops
+        annotations:
+          summary: "Node {{ $labels.host }} is down"
+          description: "Node exporter has not responded for more than 2 minutes. Host: {{ $labels.host }}, env: {{ $labels.env }}"
+          runbook: "https://wiki.internal/runbooks/node-down"
+
+      # High CPU load
+      - alert: HighCPULoad
+        expr: 100 - (avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+        for: 10m
+        labels:
+          severity: warning
+          team: ops
+        annotations:
+          summary: "High CPU load: {{ $labels.instance }}"
+          description: "CPU at {{ $value | printf \"%.1f\" }}% for the last 10 minutes"
+
+      # Low free memory
+      - alert: LowMemory
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes * 100 < 10
+        for: 5m
+        labels:
+          severity: warning
+          team: ops
+        annotations:
+          summary: "Low memory: {{ $labels.instance }}"
+          description: "Less than 10% RAM free ({{ $value | printf \"%.1f\" }}%)"
+
+      # Disk filling up
+      - alert: DiskSpaceLow
+        expr: node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"} / node_filesystem_size_bytes{mountpoint="/"} * 100 < 15
+        for: 5m
+        labels:
+          severity: warning
+          team: ops
+        annotations:
+          summary: "Low disk space: {{ $labels.instance }}"
+          description: "Less than 15% free on {{ $labels.mountpoint }} ({{ $value | printf \"%.1f\" }}%)"
+
+      - alert: DiskSpaceCritical
+        expr: node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"} / node_filesystem_size_bytes{mountpoint="/"} * 100 < 5
+        for: 2m
+        labels:
+          severity: critical
+          team: ops
+        annotations:
+          summary: "Disk space critically low: {{ $labels.instance }}"
+          description: "Less than 5% free on {{ $labels.mountpoint }}"
+
+  - name: docker.containers
+    interval: 30s
+    rules:
+      # Container restarting
+      - alert: ContainerRestartingFrequently
+        expr: rate(container_start_time_seconds{container!=""}[15m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: dev
+        annotations:
+          summary: "Container restarting frequently: {{ $labels.name }}"
+          description: "Container {{ $labels.name }} restarted within the last 15 minutes"
+
+      # High container memory usage
+      - alert: ContainerHighMemory
+        expr: container_memory_usage_bytes{container!=""} / container_spec_memory_limit_bytes{container!=""} * 100 > 90
+        for: 5m
+        labels:
+          severity: warning
+          team: dev
+        annotations:
+          summary: "Container {{ $labels.name }} is using >90% of its memory limit"
+          description: "{{ $value | printf \"%.1f\" }}% of memory limit"
+
+  - name: docker.harbor
+    interval: 60s
+    rules:
+      # Harbor unreachable
+      - alert: HarborDown
+        expr: up{job="harbor"} == 0
+        for: 3m
+        labels:
+          severity: critical
+          team: ops
+        annotations:
+          summary: "Harbor registry is down"
+          description: "Harbor has not responded for more than 3 minutes"
+
+  - name: docker.certificates
+    interval: 300s
+    rules:
+      # Certificate expiring soon
+      - alert: CertificateExpiringSoon
+        expr: (probe_ssl_earliest_cert_expiry - time()) / 86400 < 30
+        for: 1h
+        labels:
+          severity: warning
+          team: ops
+        annotations:
+          summary: "Certificate expiring: {{ $labels.instance }}"
+          description: "Certificate expires in {{ $value | printf \"%.0f\" }} days"
+
+      - alert: CertificateExpiryCritical
+        expr: (probe_ssl_earliest_cert_expiry - time()) / 86400 < 7
+        for: 1h
+        labels:
+          severity: critical
+          team: ops
+        annotations:
+          summary: "Critical: certificate expires in {{ $value | printf \"%.0f\" }} days"
+          description: "Immediate renewal required: {{ $labels.instance }}"
