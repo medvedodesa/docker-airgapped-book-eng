@@ -1,0 +1,88 @@
+# syntax=docker/dockerfile:1
+# Dockerfile.go-scratch — multi-stage build of a Go service
+# Stage 1: Go compiler with static linking
+# Stage 2: scratch image — the binary only
+#
+# Usage:
+#   docker build \
+#     --build-arg NEXUS_URL=http://nexus.internal.company.local:8081 \
+#     --build-arg HARBOR_URL=harbor.internal.company.local \
+#     -f Dockerfile.go-scratch \
+#     -t harbor.internal.company.local/myapp/service:1.0.0 .
+
+ARG HARBOR_URL=harbor.internal.company.local
+ARG NEXUS_URL=http://nexus.internal.company.local:8081
+ARG GO_VERSION=1.22
+
+# ══════════════════════════════════════════════════════
+# STAGE 1: Build — Go compiler
+# ══════════════════════════════════════════════════════
+FROM ${HARBOR_URL}/library/golang:${GO_VERSION}-alpine AS builder
+
+ARG NEXUS_URL
+ARG APP_VERSION=0.0.1
+ARG BUILD_DATE
+ARG GIT_COMMIT
+
+# GOPROXY — internal Athens or Nexus only, then off (no internet)
+ENV GOPROXY=${NEXUS_URL}/repository/go-proxy/,off
+ENV GONOSUMCHECK=*
+ENV GOFLAGS=-mod=mod
+ENV CGO_ENABLED=0
+ENV GOOS=linux
+ENV GOARCH=amd64
+
+WORKDIR /build
+
+# Copy only go.mod and go.sum — cache module downloads
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+
+# Copy the source code and build a static binary
+COPY . .
+RUN go build \
+    -ldflags="-s -w \
+      -X main.Version=${APP_VERSION} \
+      -X main.BuildDate=${BUILD_DATE} \
+      -X main.GitCommit=${GIT_COMMIT} \
+      -extldflags=-static" \
+    -trimpath \
+    -o /bin/service \
+    ./cmd/server/
+
+# Verify that the binary really is static
+RUN file /bin/service && \
+    ldd /bin/service 2>&1 | grep -q "not a dynamic" || \
+    (echo "ERROR: binary is dynamically linked — check CGO_ENABLED=0" && exit 1)
+
+# Copy CA certificates for the application's HTTPS requests
+RUN apk add --no-cache ca-certificates && \
+    update-ca-certificates
+
+# ══════════════════════════════════════════════════════
+# STAGE 2: Runtime — scratch (empty image)
+# ══════════════════════════════════════════════════════
+FROM scratch AS runtime
+
+LABEL maintainer="team@company.local" \
+      org.opencontainers.image.title="myapp-service" \
+      org.opencontainers.image.description="Go service, scratch image"
+
+# Copy only what is needed from the build stage
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=builder /etc/passwd /etc/passwd
+COPY --from=builder /bin/service /service
+
+# No shell, no package manager, no system utilities
+# An attacker cannot open an interactive session
+
+EXPOSE 8080
+
+# scratch has no curl for healthchecks — use a TCP check or HTTP via the binary itself
+# HEALTHCHECK --interval=30s --timeout=3s \
+#     CMD ["/service", "healthcheck"] || exit 1
+
+# Run as UID 65534 (nobody) — scratch has no /etc/passwd, so the UID is set directly
+USER 65534
+
+ENTRYPOINT ["/service"]

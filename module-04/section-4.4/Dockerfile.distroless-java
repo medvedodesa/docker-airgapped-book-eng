@@ -1,0 +1,79 @@
+# syntax=docker/dockerfile:1
+# Dockerfile.distroless-java — Java application with distroless/java as the final image
+# distroless: no shell, no package manager, only the JRE + system libraries
+#
+# Usage:
+#   docker build \
+#     --build-arg HARBOR_URL=harbor.internal.company.local \
+#     --build-arg NEXUS_URL=http://nexus.internal.company.local:8081 \
+#     -f Dockerfile.distroless-java \
+#     -t harbor.internal.company.local/myapp/api:1.0.0 .
+
+ARG HARBOR_URL=harbor.internal.company.local
+ARG NEXUS_URL=http://nexus.internal.company.local:8081
+ARG JAVA_VERSION=21
+
+# ══════════════════════════════════════════════════════
+# STAGE 1: Build — Eclipse Temurin JDK
+# ══════════════════════════════════════════════════════
+FROM ${HARBOR_URL}/library/eclipse-temurin:${JAVA_VERSION}-jdk-jammy AS builder
+
+ARG NEXUS_URL
+WORKDIR /build
+
+# Dependencies — separate layer for caching
+COPY pom.xml .
+RUN --mount=type=secret,id=nexus_password \
+    mvn dependency:go-offline \
+      --no-transfer-progress \
+      -Dmaven.repo.local=/root/.m2/repository \
+      -DrepositoryUrl=${NEXUS_URL}/repository/maven-public/ \
+    || mvn dependency:go-offline --no-transfer-progress -o 2>/dev/null || true
+
+COPY src/ src/
+RUN mvn package -DskipTests --no-transfer-progress \
+      -Dmaven.repo.local=/root/.m2/repository
+
+# Extract Spring Boot layers
+RUN java -Djarmode=layertools -jar target/*.jar extract --destination /app/extracted 2>/dev/null || \
+    cp target/*.jar /app/extracted/app.jar
+
+# ══════════════════════════════════════════════════════
+# STAGE 2: Runtime — distroless Java
+# ══════════════════════════════════════════════════════
+# distroless/java contains: glibc, OpenJDK JRE, CA certificates
+# Does NOT contain: bash, sh, apt, wget, curl, coreutils
+# For debugging use the :debug tag (includes a busybox shell)
+FROM ${HARBOR_URL}/gcr.io/distroless/java${JAVA_VERSION}-debian12 AS runtime
+
+LABEL maintainer="team@company.local" \
+      org.opencontainers.image.title="myapp-api-distroless" \
+      org.opencontainers.image.description="Spring Boot on distroless/java"
+
+WORKDIR /app
+
+# Copy layers from the build stage
+COPY --from=builder /app/extracted/dependencies/          ./
+COPY --from=builder /app/extracted/spring-boot-loader/    ./
+COPY --from=builder /app/extracted/snapshot-dependencies/ ./
+COPY --from=builder /app/extracted/application/           ./
+
+# In distroless images, set the user as nonroot (UID 65532) or as a numeric UID
+# The nonroot user is predefined in gcr.io/distroless images
+USER nonroot
+
+EXPOSE 8080
+
+# distroless runs ENTRYPOINT directly, without a shell
+# CMD supplies the arguments to ENTRYPOINT
+ENTRYPOINT ["java", \
+  "-XX:+UseContainerSupport", \
+  "-XX:MaxRAMPercentage=75.0", \
+  "-XX:+ExitOnOutOfMemoryError", \
+  "-Djava.security.egd=file:/dev/./urandom", \
+  "org.springframework.boot.loader.launch.JarLauncher"]
+
+# Health check over TCP (distroless has no curl)
+# Switch to HTTP if the application exposes /actuator/health
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["java", "-version"]

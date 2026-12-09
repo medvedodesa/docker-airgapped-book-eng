@@ -1,0 +1,147 @@
+# .dockerignore — template for an air-gapped environment
+# Excludes files that must not end up in the Docker build context
+# Copy to the project root and adapt to your stack
+
+# ── Version control ─────────────────────────────────────────────────────────
+.git
+.gitignore
+.gitattributes
+.github
+.gitlab-ci.yml
+.gitlab
+
+# ── Documentation and text files ────────────────────────────────────────────
+README.md
+README.rst
+CHANGELOG*
+CONTRIBUTING*
+LICENSE*
+docs/
+*.md
+*.rst
+*.txt
+!requirements.txt
+!constraints.txt
+
+# ── Tests and CI ────────────────────────────────────────────────────────────
+tests/
+test/
+spec/
+__tests__/
+*.test.*
+*.spec.*
+coverage/
+.coverage
+htmlcov/
+.pytest_cache/
+tox.ini
+.tox/
+Makefile
+
+# ── Secrets and environment configuration ───────────────────────────────────
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+secrets/
+vault-tokens/
+.vault-token
+
+# ── IDEs and editors ────────────────────────────────────────────────────────
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# ── Temporary build files ───────────────────────────────────────────────────
+*.log
+*.tmp
+tmp/
+temp/
+.cache/
+
+# ── Java / Maven / Gradle ─────────────────────────────────────────────────
+target/
+*.class
+*.jar
+*.war
+*.ear
+.gradle/
+build/
+out/
+.mvn/
+# NOT excluded: pom.xml, build.gradle (needed for the build)
+
+# ── Python ────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+.eggs/
+.venv/
+venv/
+env/
+.Python
+pip-wheel-metadata/
+# NOT excluded: requirements.txt, setup.py, pyproject.toml
+
+# ── Node.js ───────────────────────────────────────────────────────────────
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.npm/
+.yarn/
+dist/
+.next/
+.nuxt/
+# NOT excluded: package.json, package-lock.json, yarn.lock
+
+# ── Go ────────────────────────────────────────────────────────────────────
+vendor/
+# NOT excluded: go.mod, go.sum
+
+# ── Docker ────────────────────────────────────────────────────────────────
+# Exclude other Dockerfiles so they do not clutter the context
+Dockerfile.*
+!Dockerfile
+docker-compose*.yml
+.dockerignore
+
+# ── Data and large files ────────────────────────────────────────────────────
+*.sql
+*.dump
+*.bak
+*.backup
+data/
+dumps/
+uploads/
+*.tar
+*.tar.gz
+*.zip
+*.gz
+
+# ── Terraform / Ansible / IaC ─────────────────────────────────────────────
+*.tfstate
+*.tfstate.backup
+.terraform/
+.terraform.lock.hcl
+inventory/
+group_vars/
+host_vars/
+
+# ── Scan reports ────────────────────────────────────────────────────────────
+trivy-report*.json
+trivy-report*.txt
+sbom-*.json

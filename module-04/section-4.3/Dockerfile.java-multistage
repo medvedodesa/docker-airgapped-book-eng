@@ -1,0 +1,93 @@
+# syntax=docker/dockerfile:1
+# Dockerfile.java-multistage — multi-stage build of a Spring Boot application
+# Stage 1: Maven build on a JDK
+# Stage 2: minimal JRE image (distroless or Eclipse Temurin slim)
+#
+# Usage:
+#   docker build \
+#     --build-arg NEXUS_URL=http://nexus.internal.company.local:8081 \
+#     --build-arg HARBOR_URL=harbor.internal.company.local \
+#     -f Dockerfile.java-multistage \
+#     -t harbor.internal.company.local/myapp/api:1.0.0 .
+
+ARG HARBOR_URL=harbor.internal.company.local
+ARG NEXUS_URL=http://nexus.internal.company.local:8081
+
+# ══════════════════════════════════════════════════════
+# STAGE 1: Build — Maven + JDK
+# ══════════════════════════════════════════════════════
+FROM ${HARBOR_URL}/library/eclipse-temurin:21-jdk-jammy AS builder
+
+ARG NEXUS_URL
+ARG APP_VERSION=0.0.1-SNAPSHOT
+
+WORKDIR /build
+
+# Copy only the dependency descriptors — cache dependency resolution
+COPY pom.xml .
+COPY .mvn/ .mvn/
+COPY mvnw .
+
+# Resolve dependencies (Nexus as the mirror)
+RUN --mount=type=secret,id=nexus_password \
+    ./mvnw dependency:go-offline \
+      -s /dev/stdin \
+      --no-transfer-progress <<'SETTINGS_EOF'
+<settings>
+  <mirrors>
+    <mirror>
+      <id>nexus</id>
+      <url>${NEXUS_URL}/repository/maven-public/</url>
+      <mirrorOf>*</mirrorOf>
+    </mirror>
+  </mirrors>
+</settings>
+SETTINGS_EOF
+
+# Copy the source code and build the JAR
+COPY src/ src/
+RUN ./mvnw package -DskipTests --no-transfer-progress \
+    -Dapp.version=${APP_VERSION}
+
+# Extract Spring Boot layers for better caching
+RUN java -Djarmode=layertools \
+    -jar target/*.jar extract --destination target/extracted
+
+# ══════════════════════════════════════════════════════
+# STAGE 2: Runtime — JRE + JAR only
+# ══════════════════════════════════════════════════════
+FROM ${HARBOR_URL}/library/eclipse-temurin:21-jre-jammy AS runtime
+
+# Image metadata
+LABEL maintainer="team@company.local" \
+      org.opencontainers.image.title="myapp-api" \
+      org.opencontainers.image.description="Spring Boot application" \
+      org.opencontainers.image.base.name="${HARBOR_URL}/library/eclipse-temurin:21-jre-jammy"
+
+# Unprivileged user
+RUN groupadd --gid 1001 appgroup && \
+    useradd --uid 1001 --gid appgroup --no-create-home appuser
+
+WORKDIR /app
+
+# Copy layers from the build stage (order matters: least frequently changed first)
+COPY --from=builder --chown=appuser:appgroup /build/target/extracted/dependencies/ ./
+COPY --from=builder --chown=appuser:appgroup /build/target/extracted/spring-boot-loader/ ./
+COPY --from=builder --chown=appuser:appgroup /build/target/extracted/snapshot-dependencies/ ./
+COPY --from=builder --chown=appuser:appgroup /build/target/extracted/application/ ./
+
+USER appuser
+
+# JVM settings for containers
+ENV JAVA_OPTS="-XX:+UseContainerSupport \
+               -XX:MaxRAMPercentage=75.0 \
+               -XX:+ExitOnOutOfMemoryError \
+               -Djava.security.egd=file:/dev/./urandom \
+               -Dspring.backgroundpreinitializer.ignore=true"
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD curl -sf http://localhost:8080/actuator/health || exit 1
+
+ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS org.springframework.boot.loader.launch.JarLauncher"]

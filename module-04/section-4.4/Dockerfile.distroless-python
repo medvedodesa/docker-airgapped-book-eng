@@ -1,0 +1,85 @@
+# syntax=docker/dockerfile:1
+# Dockerfile.distroless-python — Python application with distroless/python as the final image
+# distroless/python: Python + system libraries, no pip, no shell
+#
+# Usage:
+#   docker build \
+#     --build-arg HARBOR_URL=harbor.internal.company.local \
+#     --build-arg NEXUS_URL=http://nexus.internal.company.local:8081 \
+#     -f Dockerfile.distroless-python \
+#     -t harbor.internal.company.local/myapp/app:1.0.0 .
+
+ARG HARBOR_URL=harbor.internal.company.local
+ARG NEXUS_URL=http://nexus.internal.company.local:8081
+ARG PYTHON_VERSION=3.12
+
+# ══════════════════════════════════════════════════════
+# STAGE 1: Dependencies — pip into a separate directory
+# ══════════════════════════════════════════════════════
+FROM ${HARBOR_URL}/library/python:${PYTHON_VERSION}-slim-bookworm AS deps
+
+ARG NEXUS_URL
+ENV PIP_INDEX_URL=${NEXUS_URL}/repository/pypi-proxy/simple/
+ENV PIP_TRUSTED_HOST=$(echo ${NEXUS_URL} | sed 's|http://||' | cut -d: -f1)
+ENV PIP_NO_CACHE_DIR=1
+
+WORKDIR /install
+
+# Copy only requirements to cache the pip layer
+COPY requirements.txt .
+
+# Install dependencies into /install/packages — not into the system Python
+RUN --mount=type=secret,id=nexus_password \
+    pip install \
+      --no-cache-dir \
+      --prefix=/install/packages \
+      -r requirements.txt
+
+# ══════════════════════════════════════════════════════
+# STAGE 2: Build — compile .pyc
+# ══════════════════════════════════════════════════════
+FROM ${HARBOR_URL}/library/python:${PYTHON_VERSION}-slim-bookworm AS builder
+
+COPY --from=deps /install/packages /packages
+COPY . /src
+
+# Compile Python files to bytecode for faster startup
+RUN python -m compileall -b /src && \
+    # Remove the sources, keep only .pyc
+    find /src -name "*.py" -not -name "__main__.py" -delete && \
+    find /src -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+
+# ══════════════════════════════════════════════════════
+# STAGE 3: Runtime — distroless Python
+# ══════════════════════════════════════════════════════
+# distroless/python contains: the Python interpreter, glibc, CA certificates
+# Does NOT contain: pip, bash, sh, apt, coreutils
+# For debugging: the :debug tag includes a busybox shell
+FROM ${HARBOR_URL}/gcr.io/distroless/python${PYTHON_VERSION}-debian12 AS runtime
+
+LABEL maintainer="team@company.local" \
+      org.opencontainers.image.title="myapp-app-distroless" \
+      org.opencontainers.image.description="Python application on distroless/python"
+
+# Copy installed dependencies and compiled code
+COPY --from=deps    /install/packages /usr/local
+COPY --from=builder /src              /app
+
+WORKDIR /app
+
+# distroless nonroot = UID 65532
+USER nonroot
+
+ENV PYTHONPATH=/usr/local/lib/python/dist-packages:/app
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+
+EXPOSE 8000
+
+# distroless has no shell — ENTRYPOINT is executed directly
+ENTRYPOINT ["python", "-m", "uvicorn", "main:app", \
+            "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+
+# Healthcheck via Python (no curl)
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
