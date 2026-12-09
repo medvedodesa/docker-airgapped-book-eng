@@ -1,0 +1,139 @@
+# Custom Falco rules for Docker in an air-gapped enclave.
+# Place this file in /etc/falco/rules.d/
+
+# --- Lists ---
+
+- list: trusted_containers
+  items: [gitlab-runner, jenkins-agent, trivy-adapter]
+
+- list: allowed_shell_containers
+  items: [gitlab-runner]
+
+- list: sensitive_files
+  items: [/etc/shadow, /etc/sudoers, /root/.ssh/id_rsa,
+          /etc/docker/daemon.json, /var/lib/spire/server/data/keys.json]
+
+- list: docker_processes
+  items: [docker, dockerd, containerd, containerd-shim, runc]
+
+- list: package_managers
+  items: [apt, apt-get, apt-cache, yum, dnf, rpm, dpkg, pip, pip3, npm]
+
+# --- Macros ---
+
+- macro: container_not_trusted
+  condition: container and not container.name in (trusted_containers)
+
+- macro: not_docker_process
+  condition: not proc.name in (docker_processes)
+
+# --- Rules ---
+
+- rule: Shell in container
+  desc: Interactive shell started inside a container
+  condition: >
+    spawned_process and
+    container and
+    shell_procs and
+    proc.tty != 0 and
+    container_not_trusted
+  output: >
+    Shell in container
+    (user=%user.name
+     container=%container.name
+     image=%container.image.repository
+     command=%proc.cmdline)
+  priority: WARNING
+  tags: [shell, container, insider_threat]
+
+- rule: Unauthorized Docker socket access
+  desc: A non-Docker process is trying to read /var/run/docker.sock
+  condition: >
+    open_read and
+    fd.name = /var/run/docker.sock and
+    not_docker_process and
+    not proc.name in (trusted_containers)
+  output: >
+    Unauthorized Docker socket access
+    (user=%user.name
+     process=%proc.name
+     command=%proc.cmdline
+     container=%container.name)
+  priority: CRITICAL
+  tags: [docker, container_escape, lateral_movement]
+
+- rule: Cryptocurrency mining
+  desc: Cryptocurrency mining process detected
+  condition: >
+    spawned_process and
+    (proc.name in (xmrig, cryptonight, minerd, cpuminer, cgminer) or
+     proc.cmdline contains "stratum+tcp://" or
+     proc.cmdline contains "pool.minexmr.com" or
+     proc.cmdline contains "--donate-level")
+  output: >
+    Cryptocurrency mining
+    (process=%proc.name
+     command=%proc.cmdline
+     user=%user.name
+     container=%container.name)
+  priority: CRITICAL
+  tags: [cryptomining, malware]
+
+- rule: Sensitive file read
+  desc: Read of a file containing sensitive data detected
+  condition: >
+    open_read and
+    fd.name in (sensitive_files)
+  output: >
+    Sensitive file read
+    (file=%fd.name
+     process=%proc.name
+     user=%user.name
+     container=%container.name)
+  priority: CRITICAL
+  tags: [filesystem, credentials, insider_threat]
+
+- rule: Package manager in container
+  desc: Package manager started inside a container
+  condition: >
+    spawned_process and
+    container and
+    proc.name in (package_managers) and
+    container_not_trusted
+  output: >
+    Package manager in container
+    (manager=%proc.name
+     container=%container.name
+     image=%container.image.repository)
+  priority: WARNING
+  tags: [package_management, container, supply_chain]
+
+- rule: Privilege escalation attempt
+  desc: Attempt to gain additional privileges detected
+  condition: >
+    spawned_process and
+    container and
+    (proc.name = sudo or
+     proc.name = su or
+     proc.name = newgrp) and
+    container_not_trusted
+  output: >
+    Privilege escalation attempt in container
+    (process=%proc.name
+     user=%user.name
+     container=%container.name)
+  priority: CRITICAL
+  tags: [privilege_escalation, container]
+
+- rule: Docker configuration change
+  desc: A Docker configuration file was modified
+  condition: >
+    write_buf and
+    fd.name in (/etc/docker/daemon.json, /etc/docker/certs)
+  output: >
+    Docker configuration modified
+    (file=%fd.name
+     process=%proc.name
+     user=%user.name)
+  priority: HIGH
+  tags: [docker, configuration, tampering]

@@ -1,0 +1,48 @@
+# falco-payment-rules.yaml
+# Falco rules for Zero Trust monitoring: payment-api → PostgreSQL
+# Load via falco.yaml: rules_file: /etc/falco/rules.d/falco-payment-rules.yaml
+
+# Alert: any container other than payment-api connects to PostgreSQL
+- rule: Unauthorized connection to payment database
+  desc: Connection to the payment DB from an unauthorized container
+  condition: >
+    evt.type = connect and
+    fd.sport = 5432 and
+    not container.image.repository = "harbor.internal/prod/payment-api" and
+    container.id != host and
+    fd.connected = true
+  output: >
+    Unauthorized connection to payment DB
+    (container=%container.name image=%container.image.repository
+     source_ip=%fd.cip port=%fd.sport user=%user.name)
+  priority: CRITICAL
+  tags: [database, zero-trust, payment, network]
+
+# Alert: payment-api connects to something other than PostgreSQL or Vault
+- rule: Payment API connecting to unexpected host
+  desc: payment-api opens a connection to an unexpected host
+  condition: >
+    evt.type = connect and
+    container.image.repository = "harbor.internal/prod/payment-api" and
+    fd.connected = true and
+    not fd.sport in (5432, 8200, 443) and
+    not fd.sip in ("127.0.0.1")
+  output: >
+    payment-api connecting to unexpected host
+    (container=%container.name target=%fd.sip:%fd.sport)
+  priority: WARNING
+  tags: [network, zero-trust, payment]
+
+# Informational: successful authorized connection (audit record)
+- rule: Payment API authorized connection
+  desc: payment-api successfully connected to PostgreSQL (audit record)
+  condition: >
+    evt.type = connect and
+    container.image.repository = "harbor.internal/prod/payment-api" and
+    fd.sport = 5432 and
+    fd.connected = true
+  output: >
+    Authorized connection payment-api → PostgreSQL
+    (container=%container.name target=%fd.sip:%fd.sport)
+  priority: DEBUG
+  tags: [database, zero-trust, payment, audit]
